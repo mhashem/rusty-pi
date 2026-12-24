@@ -265,3 +265,15 @@ fn compacts_on_request_and_shows_help() {
     terminal.send("/help\r");
     terminal.wait_for("/quit");
 }
+
+/// On macOS even the usual temporary folder is reached through a link.
+#[test]
+fn shortens_a_home_folder_behind_a_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    configure(&real, &serve(Vec::new()));
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let terminal = Terminal::start(&link, &[]);
+    terminal.wait_for("~/work");
+}
