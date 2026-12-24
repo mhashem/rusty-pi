@@ -49,10 +49,13 @@ async fn run() -> Result<i32> {
     for warning in &setup.warnings {
         eprintln!("Warning: {warning}");
     }
-    let prompts = prompts(&args, piped)?;
     if args.mode == Some(Mode::Rpc) {
-        bail!("RPC mode is not available yet");
+        if !args.files.is_empty() || !args.messages.is_empty() {
+            bail!("RPC mode takes prompts as commands on stdin, not as arguments");
+        }
+        return modes::rpc::run(setup).await;
     }
+    let prompts = prompts(&args, piped)?;
     if prompts.is_empty() {
         bail!("There is no prompt. The interactive mode is not available yet; use rusty-pi -p \"...\"");
     }
