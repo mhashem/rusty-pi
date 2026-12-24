@@ -59,6 +59,20 @@ pub fn all(cwd: &Path, shell: Shell) -> Vec<Arc<dyn Tool>> {
     ]
 }
 
+pub fn names() -> Vec<String> {
+    all(Path::new("/"), Shell::default()).iter().map(|tool| tool.definition().name.clone()).collect()
+}
+
+/// An image file as a content block with its label, or `None` for other files.
+pub fn load_image(name: &str, bytes: &[u8]) -> Option<Result<Vec<pi_ai::Content>, String>> {
+    let mime_type = image::detect(bytes)?;
+    Some(image::prepare(bytes, mime_type).map(|(block, note)| {
+        // With several images in one turn the model could not tell which is which.
+        let note = note.map(|note| format!("\n{note}")).unwrap_or_default();
+        vec![pi_ai::Content::text(format!("Image {name}{note}")), block]
+    }))
+}
+
 /// Builds a definition from `(name, type, description)` rows. Names ending in `?` are optional.
 fn define(name: &str, description: &str, parameters: &[(&str, &str, &str)]) -> ToolDef {
     let mut properties = JsonObject::new();

@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "rusty-pi"
+path = "src/main.rs"
+
 [dependencies]
 pi-agent.workspace = true
 pi-ai.workspace = true
