@@ -8,7 +8,7 @@ use pi_coding_agent::paths::AgentDir;
 use pi_coding_agent::registry::Registry;
 use pi_coding_agent::setup::{Environment, Setup, prompts};
 use pi_coding_agent::trust::Trust;
-use pi_tui::fuzzy_filter;
+use pi_tui::{Terminal, fuzzy_filter};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -35,6 +35,7 @@ async fn run() -> Result<i32> {
         return list_models(&args, search);
     }
     let piped = read_piped_input(&args)?;
+    let interactive = !args.print && args.mode.is_none() && Terminal::is_available();
     if args.resume {
         bail!("--resume needs the interactive mode. Use --continue or --session here.");
     }
@@ -56,8 +57,11 @@ async fn run() -> Result<i32> {
         return modes::rpc::run(setup).await;
     }
     let prompts = prompts(&args, piped)?;
+    if interactive {
+        return modes::interactive::run(setup, prompts).await;
+    }
     if prompts.is_empty() {
-        bail!("There is no prompt. The interactive mode is not available yet; use rusty-pi -p \"...\"");
+        bail!("There is no prompt. Use rusty-pi -p \"...\"");
     }
     modes::print::run(&setup.session, prompts, args.mode == Some(Mode::Json)).await
 }
