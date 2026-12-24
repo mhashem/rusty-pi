@@ -1,11 +1,14 @@
 //! The terminal app.
 
+mod commands;
+mod complete;
 mod footer;
 mod theme;
 mod transcript;
 
 use std::collections::HashMap;
 use std::io::Write;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -17,8 +20,9 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::agent_session::{AgentSession, Notice, Reason, SessionEvent};
-use crate::setup::{Prompt, Setup, cycle_model, cycle_thinking};
+use crate::setup::{Answer, Prompt, Setup, cycle_model, cycle_thinking};
 use crate::store;
+use commands::Dialog;
 use footer::Footer;
 use theme::Theme;
 use transcript::{Block, Level, Look, Status, Transcript, shell_block};
@@ -33,6 +37,9 @@ const ACTIONS: &[(&str, &[&str])] = &[
     ("app.thinking.toggle", &["ctrl+t"]),
     ("app.model.cycleForward", &["ctrl+p"]),
     ("app.model.cycleBackward", &["ctrl+shift+p"]),
+    ("app.model.select", &["ctrl+l"]),
+    ("app.models.save", &["ctrl+s"]),
+    ("app.editor.external", &["ctrl+g"]),
     ("app.tools.expand", &["ctrl+o"]),
     ("app.message.followUp", &["alt+enter"]),
     ("app.message.dequeue", &["alt+up"]),
@@ -51,6 +58,8 @@ enum Event {
     Session(SessionEvent),
     ShellOutput(usize, String),
     ShellDone(usize, Result<BashExecution>),
+    /// Something that ran in the background went wrong.
+    Failed(String),
 }
 
 enum Activity {
@@ -74,11 +83,33 @@ struct App {
     spinner: usize,
     /// Prompts from the command line that wait for the ones before them.
     waiting: Vec<Prompt>,
+    dialog: Option<Dialog>,
     exit: bool,
 }
 
+/// Asks in plain text, before the app takes over the terminal.
+pub fn ask_for_trust(folder: &Path) -> Answer {
+    println!(
+        "{}\nhas a .pi folder with settings, skills or prompts of its own. They can change what the agent does.\nDo you trust it?\n\n  y  yes, always\n  o  only this time\n  n  no, and don't ask again\n",
+        folder.display()
+    );
+    loop {
+        print!("Your choice (Enter: not now): ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let answer = |trusted, remember| Answer { trusted, remember };
+        match std::io::stdin().read_line(&mut line).map(|_| line.trim().to_lowercase()).as_deref() {
+            Ok("y" | "yes") => return answer(true, true),
+            Ok("o") => return answer(true, false),
+            Ok("n" | "no") => return answer(false, true),
+            Ok("") | Err(_) => return answer(false, false),
+            Ok(_) => {}
+        }
+    }
+}
+
 /// Runs the app until the user leaves it. Returns the exit code.
-pub async fn run(setup: Setup, prompts: Vec<Prompt>) -> Result<i32> {
+pub async fn run(setup: Setup, prompts: Vec<Prompt>, pick_session: bool) -> Result<i32> {
     let (events, mut inbox) = mpsc::unbounded_channel();
     let sender = events.clone();
     setup.session.subscribe(move |event| {
@@ -97,7 +128,12 @@ pub async fn run(setup: Setup, prompts: Vec<Prompt>) -> Result<i32> {
     let mut dirty = true;
     let mut code = 0;
     app.waiting = prompts;
-    app.send_waiting();
+    if pick_session {
+        app.pick_session();
+    }
+    if app.dialog.is_none() {
+        app.send_waiting();
+    }
     while !app.exit {
         tokio::select! {
             Some(event) = inbox.recv() => {
@@ -139,9 +175,9 @@ pub async fn run(setup: Setup, prompts: Vec<Prompt>) -> Result<i32> {
 impl App {
     fn new(setup: Setup, events: mpsc::UnboundedSender<Event>) -> Result<Self> {
         let settings = setup.environment.settings()?;
-        let mut keymap = Keymap::with_actions(ACTIONS);
+        let (keymap, key_problems) = load_keys(&setup);
         let mut problems = setup.warnings.clone();
-        problems.extend(load_keys(&mut keymap, &setup));
+        problems.extend(key_problems);
         let look = Look {
             theme: Theme::named(settings.theme.as_deref()),
             show_thinking: !settings.hide_thinking_block,
@@ -164,8 +200,10 @@ impl App {
             last_clear: None,
             spinner: 0,
             waiting: Vec::new(),
+            dialog: None,
             exit: false,
         };
+        app.set_completer();
         app.show_session();
         for problem in problems {
             app.transcript.note(Level::Warning, problem);
@@ -195,7 +233,7 @@ impl App {
         let mut lines = vec![
             format!("rusty-pi {}", env!("CARGO_PKG_VERSION")),
             format!(
-                "{} stops, {} twice exits, {} changes the model, {} the thinking level, !command runs a command",
+                "{} stops, {} twice exits, {} changes the model, {} the thinking level, / shows commands, @ finds files, ! runs a command",
                 key("app.interrupt"),
                 key("app.clear"),
                 key("app.model.cycleForward"),
@@ -230,7 +268,13 @@ impl App {
                 terminal.resume()?;
                 screen.invalidate();
             }
+            Event::Input(Input::Key(key))
+                if self.dialog.is_none() && self.keymap.matches("app.editor.external", &key) =>
+            {
+                self.edit_externally(terminal, screen)?;
+            }
             Event::Input(input) => self.input(&input),
+            Event::Failed(text) => self.transcript.note(Level::Error, text),
             Event::Session(event) => return Ok(self.session_event(event)),
             Event::ShellOutput(index, text) => self.transcript.change(index, |block| {
                 if let Block::Shell { output, .. } = block {
@@ -249,6 +293,10 @@ impl App {
     }
 
     fn input(&mut self, input: &Input) {
+        if self.dialog.is_some() {
+            self.dialog_input(input);
+            return;
+        }
         if let Input::Key(key) = input
             && self.app_key(key)
         {
@@ -290,6 +338,8 @@ impl App {
                 Some(_) => self.footer.refresh(&self.session),
                 None => self.transcript.note(Level::Info, "There is no other model to change to"),
             }
+        } else if is("app.model.select") {
+            self.pick_model("");
         } else if is("app.message.followUp") {
             let text = self.editor.text();
             self.editor.clear();
@@ -333,6 +383,9 @@ impl App {
         if let Some(command) = trimmed.strip_prefix('!') {
             let hidden = command.starts_with('!');
             self.run_shell(command.trim_start_matches('!').trim(), hidden);
+            return;
+        }
+        if self.command(trimmed) {
             return;
         }
         let prompt = Prompt { text: trimmed.to_owned(), images: Vec::new() };
@@ -503,6 +556,11 @@ impl App {
                 lines.push(truncate(&paint(theme.dim, &format!("{kind}: {text}")), width));
             }
         }
+        if let Some(dialog) = &self.dialog {
+            lines.push(paint(theme.dim, &"─".repeat(width)));
+            lines.extend(dialog.render(width, theme));
+            return Frame { lines, cursor: None };
+        }
         let border = if self.editor.text().trim_start().starts_with('!') { theme.shell } else { theme.dim };
         let rows = (height / 3).max(3);
         let (editor, (row, column)) = self.editor.render(width, rows, border, theme.accent, theme.dim);
@@ -530,12 +588,14 @@ impl App {
     }
 }
 
-/// Applies `keybindings.json`: an object from action to a key or a list of keys.
-fn load_keys(keymap: &mut Keymap, setup: &Setup) -> Vec<String> {
+/// The default keys with the user's changes from `keybindings.json`: an object from action to a key
+/// or a list of keys. Also returns what was wrong with them.
+fn load_keys(setup: &Setup) -> (Keymap, Vec<String>) {
+    let mut keymap = Keymap::with_actions(ACTIONS);
     let path = setup.environment.dir.join("keybindings.json");
     let file = match store::read_object(&path) {
         Ok(file) => file,
-        Err(error) => return vec![format!("{error:#}")],
+        Err(error) => return (keymap, vec![format!("{error:#}")]),
     };
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
@@ -545,16 +605,17 @@ fn load_keys(keymap: &mut Keymap, setup: &Setup) -> Vec<String> {
     }
     let bindings: HashMap<String, Keys> = match serde_json::from_value(file.into()) {
         Ok(bindings) => bindings,
-        Err(error) => return vec![format!("There is a mistake in {}: {error}", path.display())],
+        Err(error) => return (keymap, vec![format!("There is a mistake in {}: {error}", path.display())]),
     };
-    bindings
-        .into_iter()
-        .filter_map(|(action, keys)| {
-            let keys = match keys {
-                Keys::One(key) => vec![key],
-                Keys::Many(keys) => keys,
-            };
-            keymap.bind(&action, &keys).err().map(|problem| format!("{}: {problem}", path.display()))
-        })
-        .collect()
+    let mut problems = Vec::new();
+    for (action, keys) in bindings {
+        let keys = match keys {
+            Keys::One(key) => vec![key],
+            Keys::Many(keys) => keys,
+        };
+        if let Err(problem) = keymap.bind(&action, &keys) {
+            problems.push(format!("{}: {problem}", path.display()));
+        }
+    }
+    (keymap, problems)
 }

@@ -111,7 +111,7 @@ fn resolve(cwd: &Path, path: &str) -> PathBuf {
 }
 
 /// Walks files the way git sees them: hidden files are included, ignored ones and `.git` are not.
-fn walk(root: &Path) -> ignore::Walk {
+pub(crate) fn walk(root: &Path) -> ignore::Walk {
     ignore::WalkBuilder::new(root)
         .hidden(false)
         // `.gitignore` files also count outside of a repository.

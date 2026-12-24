@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 crossterm = { version = "0.29", default-features = false, features = ["events"] }
+libc = "0.2"
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1"
 unicode-width = "0.2"

@@ -1,6 +1,10 @@
 //! Raw mode, and reading keys from stdin on a thread of its own.
 
+use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
+use std::mem::ManuallyDrop;
+use std::os::fd::FromRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -11,6 +15,16 @@ const ENTER: &str = "\x1b[?2004h\x1b[>1u\x1b[>4;1m";
 const LEAVE: &str = "\x1b[>4;0m\x1b[<u\x1b[?2004l\x1b[?25h";
 /// How long an ESC byte may be the start of a sequence rather than the Escape key.
 const ESCAPE_DELAY: Duration = Duration::from_millis(30);
+
+/// Set while another program uses the terminal, so that its input is not taken away.
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Waits a moment for input on stdin.
+fn input_ready() -> bool {
+    let mut stdin = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    // SAFETY: `stdin` is one valid pollfd, as the count says.
+    unsafe { libc::poll(&mut stdin, 1, 50) > 0 }
+}
 
 /// Puts the terminal into raw mode until dropped.
 pub struct Terminal {
@@ -31,6 +45,7 @@ impl Terminal {
     /// Gives the terminal back, for example to run an editor.
     pub fn suspend(&mut self) -> io::Result<()> {
         if std::mem::replace(&mut self.active, false) {
+            PAUSED.store(true, Ordering::SeqCst);
             io::stdout().write_all(LEAVE.as_bytes())?;
             io::stdout().flush()?;
             crossterm::terminal::disable_raw_mode()?;
@@ -43,6 +58,7 @@ impl Terminal {
             crossterm::terminal::enable_raw_mode()?;
             io::stdout().write_all(ENTER.as_bytes())?;
             io::stdout().flush()?;
+            PAUSED.store(false, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -58,7 +74,18 @@ impl Terminal {
         let (sender, receiver) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
             let mut buffer = [0; 4096];
-            while let Ok(count @ 1..) = io::stdin().read(&mut buffer) {
+            // SAFETY: 0 is stdin, and `ManuallyDrop` keeps it open. The buffer that `io::stdin` has
+            // would hide input from `poll`.
+            let mut stdin = ManuallyDrop::new(unsafe { File::from_raw_fd(0) });
+            loop {
+                if PAUSED.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                if !input_ready() || PAUSED.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let Ok(count @ 1..) = stdin.read(&mut buffer) else { break };
                 if sender.send(buffer[..count].to_vec()).is_err() {
                     break;
                 }

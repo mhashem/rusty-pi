@@ -6,8 +6,7 @@ use pi_coding_agent::args::{Args, HELP, Mode};
 use pi_coding_agent::modes;
 use pi_coding_agent::paths::AgentDir;
 use pi_coding_agent::registry::Registry;
-use pi_coding_agent::setup::{Environment, Setup, prompts};
-use pi_coding_agent::trust::Trust;
+use pi_coding_agent::setup::{Answer, Environment, Setup, prompts};
 use pi_tui::{Terminal, fuzzy_filter};
 
 #[tokio::main]
@@ -36,15 +35,18 @@ async fn run() -> Result<i32> {
     }
     let piped = read_piped_input(&args)?;
     let interactive = !args.print && args.mode.is_none() && Terminal::is_available();
-    if args.resume {
+    if args.resume && !interactive {
         bail!("--resume needs the interactive mode. Use --continue or --session here.");
     }
     let environment = Environment::new(&args, |folder| {
+        if interactive {
+            return modes::interactive::ask_for_trust(folder);
+        }
         eprintln!(
             "Ignoring the settings, skills and prompts in {}/.pi because the folder is not trusted. Use --approve to load them.",
             folder.display()
         );
-        Trust::Untrusted
+        Answer { trusted: false, remember: false }
     })?;
     let setup = Setup::new(&args, environment)?;
     for warning in &setup.warnings {
@@ -58,7 +60,7 @@ async fn run() -> Result<i32> {
     }
     let prompts = prompts(&args, piped)?;
     if interactive {
-        return modes::interactive::run(setup, prompts).await;
+        return modes::interactive::run(setup, prompts, args.resume).await;
     }
     if prompts.is_empty() {
         bail!("There is no prompt. Use rusty-pi -p \"...\"");
