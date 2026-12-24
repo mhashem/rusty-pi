@@ -1,0 +1,17 @@
+[package]
+name = "pi-tui"
+description = "Small terminal UI toolkit that only redraws what changed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+crossterm = { version = "0.29", default-features = false, features = ["events"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+vt100 = "0.16"
