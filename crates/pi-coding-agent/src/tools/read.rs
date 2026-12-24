@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use pi_agent::{Tool, ToolContext, ToolOutput};
-use pi_ai::{Content, JsonObject, ToolDef};
+use pi_ai::{JsonObject, ToolDef};
 
 use super::output::{MAX_BYTES, MAX_LINES, fit_head, size};
-use super::{count, define, image, io_error, resolve, text};
+use super::{count, define, image, io_error, load_image, resolve, text};
 
 pub(super) struct Read {
     cwd: PathBuf,
@@ -44,15 +44,11 @@ impl Tool for Read {
             return Err(format!("{name} is a folder, not a file"));
         }
         let bytes = tokio::fs::read(&path).await.map_err(|error| io_error("read", name, &error))?;
-        if let Some(mime_type) = image::detect(&bytes) {
-            let prepared = tokio::task::spawn_blocking(move || image::prepare(&bytes, mime_type)).await;
-            let (block, note) = prepared.map_err(|error| error.to_string())??;
-            // With several images in one turn the model could not tell which is which.
-            let mut label = format!("Image {name}");
-            if let Some(note) = note {
-                label.push_str(&format!("\n{note}"));
-            }
-            return Ok(ToolOutput { content: vec![Content::text(label), block], ..Default::default() });
+        if image::detect(&bytes).is_some() {
+            let label = name.to_owned();
+            let loaded = tokio::task::spawn_blocking(move || load_image(&label, &bytes)).await;
+            let content = loaded.map_err(|error| error.to_string())?.unwrap_or_else(|| Ok(Vec::new()))?;
+            return Ok(ToolOutput { content, ..Default::default() });
         }
         let content = String::from_utf8_lossy(&bytes);
         select_lines(&content, name, count(&arguments, "offset"), count(&arguments, "limit"))
@@ -95,6 +91,7 @@ fn select_lines(
 mod tests {
     use super::super::testing::{call, shown};
     use super::*;
+    use pi_ai::Content;
     use serde_json::json;
 
     #[test]
