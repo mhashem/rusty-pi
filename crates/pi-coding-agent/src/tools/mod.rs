@@ -18,7 +18,7 @@ use pi_agent::Tool;
 use pi_ai::{JsonObject, ToolDef};
 use serde_json::{Value, json};
 
-pub use bash::{BashResult, Shell, run_command};
+pub use bash::{BashResult, Ending, Shell, run_command};
 pub use output::{MAX_BYTES, MAX_LINES};
 
 use crate::paths::expand_home;
