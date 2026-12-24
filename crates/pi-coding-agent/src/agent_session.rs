@@ -41,7 +41,7 @@ pub enum Notice {
     },
     CompactionEnd {
         reason: Reason,
-        result: Option<Compacted>,
+        result: Option<Box<Compacted>>,
         aborted: bool,
         will_retry: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -651,7 +651,7 @@ impl AgentSession {
         }
         self.notify(Notice::CompactionEnd {
             reason,
-            result: result.as_ref().ok().cloned(),
+            result: result.as_ref().ok().cloned().map(Box::new),
             aborted: signal.is_cancelled(),
             will_retry: will_retry && result.is_ok(),
             error_message: result.as_ref().err().map(|error| format!("{error:#}")),
