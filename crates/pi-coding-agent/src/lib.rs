@@ -5,3 +5,4 @@ pub mod paths;
 pub mod registry;
 pub mod settings;
 mod store;
+pub mod tools;
