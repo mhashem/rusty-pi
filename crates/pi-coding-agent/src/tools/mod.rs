@@ -2,7 +2,10 @@
 
 mod bash;
 mod edit;
+mod find;
+mod grep;
 mod image;
+mod ls;
 mod output;
 mod read;
 mod write;
@@ -36,6 +39,9 @@ pub fn prompt_notes(name: &str) -> Option<(&'static str, &'static [&'static str]
             ],
         ),
         "write" => ("Create or overwrite a file", &["Use write only for new files and full rewrites"]),
+        "grep" => ("Search file contents", &["Search with grep and find rather than through bash"]),
+        "find" => ("Find files by name", &["Search with grep and find rather than through bash"]),
+        "ls" => ("List a folder", &[]),
         _ => return None,
     })
 }
@@ -47,6 +53,9 @@ pub fn all(cwd: &Path, shell: Shell) -> Vec<Arc<dyn Tool>> {
         Arc::new(bash::Bash::new(cwd, shell)),
         Arc::new(edit::Edit::new(cwd)),
         Arc::new(write::Write::new(cwd)),
+        Arc::new(grep::Grep::new(cwd)),
+        Arc::new(find::Find::new(cwd)),
+        Arc::new(ls::Ls::new(cwd)),
     ]
 }
 
@@ -85,6 +94,44 @@ fn resolve(cwd: &Path, path: &str) -> PathBuf {
         Some(rest) if !direct.exists() => cwd.join(expand_home(rest)),
         _ => direct,
     }
+}
+
+/// Walks files the way git sees them: hidden files are included, ignored ones and `.git` are not.
+fn walk(root: &Path) -> ignore::Walk {
+    ignore::WalkBuilder::new(root)
+        .hidden(false)
+        // `.gitignore` files also count outside of a repository.
+        .require_git(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .sort_by_file_path(Path::cmp)
+        .build()
+}
+
+/// A glob relative to the searched folder. Without a slash it matches names at any depth.
+fn glob(pattern: &str) -> Result<globset::GlobMatcher, String> {
+    let pattern = pattern.trim_start_matches("./");
+    let pattern = if pattern.contains('/') { pattern.to_owned() } else { format!("**/{pattern}") };
+    let glob = globset::GlobBuilder::new(&pattern).literal_separator(true).build();
+    Ok(glob.map_err(|error| error.to_string())?.compile_matcher())
+}
+
+/// Runs a search on a thread where blocking is fine, and gives up when the user aborts.
+async fn search<T: Send + 'static>(
+    signal: &pi_ai::CancellationToken,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::select! {
+        result = tokio::task::spawn_blocking(work) => result.map_err(|error| error.to_string())?,
+        () = signal.cancelled() => Err("Operation aborted".into()),
+    }
+}
+
+/// Adds a note in brackets for each limit that was hit.
+fn with_notes(mut text: String, notes: &[String]) -> String {
+    if !notes.is_empty() {
+        text.push_str(&format!("\n\n[{}]", notes.join(". ")));
+    }
+    text
 }
 
 fn io_error(action: &str, path: &str, error: &std::io::Error) -> String {

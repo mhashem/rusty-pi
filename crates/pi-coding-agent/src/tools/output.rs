@@ -29,3 +29,17 @@ pub(crate) fn fit_head<'a>(lines: impl Iterator<Item = &'a str>) -> (usize, usiz
     }
     (count, bytes.saturating_sub(1))
 }
+/// Joins result lines of a search tool, cut to the byte limit. The flag says whether it was cut.
+pub(crate) fn join_limited(lines: &[String]) -> (String, bool) {
+    let mut joined = String::new();
+    for line in lines {
+        if joined.len() + line.len() + 1 > MAX_BYTES {
+            return (joined, true);
+        }
+        if !joined.is_empty() {
+            joined.push('\n');
+        }
+        joined.push_str(line);
+    }
+    (joined, false)
+}
