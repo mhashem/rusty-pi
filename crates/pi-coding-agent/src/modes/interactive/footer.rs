@@ -29,7 +29,9 @@ impl Footer {
 
     /// Reads the numbers again. Too slow to do for every frame.
     pub fn refresh(&mut self, session: &AgentSession) {
+        // The working folder has its links resolved, so the home folder needs the same.
         let home = std::env::home_dir().unwrap_or_default();
+        let home = home.canonicalize().unwrap_or(home);
         self.place = match self.cwd.strip_prefix(&home) {
             Ok(rest) if !home.as_os_str().is_empty() => Path::new("~").join(rest).display().to_string(),
             _ => self.cwd.display().to_string(),
