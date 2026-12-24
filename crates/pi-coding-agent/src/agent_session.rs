@@ -466,14 +466,14 @@ impl AgentSession {
     // --- Working ---
 
     /// Marks the session as busy. Dropping the result ends that.
-    fn begin(&self) -> Result<Operation<'_>> {
+    fn begin(&self) -> Result<Operation> {
         let mut state = self.state();
         if state.operation.is_some() {
             bail!("The agent is still working. Queue the message or stop it first.");
         }
         let signal = CancellationToken::new();
         state.operation = Some(signal.clone());
-        Ok(Operation { session: self, signal })
+        Ok(Operation { session: self.clone(), signal })
     }
 
     /// Stops whatever is going on: a response, a tool, a retry or a compaction.
@@ -494,29 +494,18 @@ impl AgentSession {
     /// Sends a prompt and returns once everything that follows from it is done. Failures of the
     /// model are part of the conversation, not an `Err`.
     pub async fn prompt(&self, text: &str, images: Vec<Content>) -> Result<()> {
+        self.accept(text, images)?.run().await;
+        Ok(())
+    }
+
+    /// Checks that a prompt can be sent and reserves the session for it.
+    pub fn accept(&self, text: &str, images: Vec<Content>) -> Result<AcceptedPrompt> {
         let message = self.user_message(text, images)?;
         let provider = self.model().provider;
         if !self.0.registry.has_key(&provider) {
             bail!("{}", missing_key(&provider));
         }
-        let operation = self.begin()?;
-        if self.compaction_due() {
-            self.compact_automatically(Reason::Threshold, false, &operation.signal).await;
-        }
-        let mut next = vec![message];
-        while !next.is_empty() && !operation.signal.is_cancelled() {
-            self.work(next, &operation.signal).await;
-            // Messages can be queued in the moment between the agent's last look and its end.
-            next = Vec::new();
-            if !operation.signal.is_cancelled() && !self.last_reply().is_some_and(|reply| reply.failed()) {
-                let (steering, follow_up) = self.0.agent.clear_queues();
-                next = steering.into_iter().chain(follow_up).collect();
-            }
-        }
-        let aborted = operation.signal.is_cancelled();
-        drop(operation);
-        self.notify(Notice::AgentSettled { aborted });
-        Ok(())
+        Ok(AcceptedPrompt { message, operation: self.begin()? })
     }
 
     fn last_reply(&self) -> Option<AssistantMessage> {
@@ -729,6 +718,35 @@ impl AgentSession {
     }
 }
 
+/// A prompt that is about to run. The session is busy as long as this exists.
+pub struct AcceptedPrompt {
+    message: AgentMessage,
+    operation: Operation,
+}
+
+impl AcceptedPrompt {
+    pub async fn run(self) {
+        let Self { message, operation } = self;
+        let session = operation.session.clone();
+        let signal = operation.signal.clone();
+        if session.compaction_due() {
+            session.compact_automatically(Reason::Threshold, false, &signal).await;
+        }
+        let mut next = vec![message];
+        while !next.is_empty() && !signal.is_cancelled() {
+            session.work(next, &signal).await;
+            // Messages can be queued in the moment between the agent's last look and its end.
+            next = Vec::new();
+            if !signal.is_cancelled() && !session.last_reply().is_some_and(|reply| reply.failed()) {
+                let (steering, follow_up) = session.0.agent.clear_queues();
+                next = steering.into_iter().chain(follow_up).collect();
+            }
+        }
+        drop(operation);
+        session.notify(Notice::AgentSettled { aborted: signal.is_cancelled() });
+    }
+}
+
 pub fn missing_key(provider: &str) -> String {
     let variables = pi_ai::env::api_key_vars(provider).join(" or ");
     let advice = if variables.is_empty() {
@@ -747,12 +765,12 @@ fn texts(messages: &[AgentMessage]) -> Vec<String> {
     messages.iter().filter_map(text).collect()
 }
 
-struct Operation<'a> {
-    session: &'a AgentSession,
+struct Operation {
+    session: AgentSession,
     signal: CancellationToken,
 }
 
-impl Drop for Operation<'_> {
+impl Drop for Operation {
     fn drop(&mut self) {
         self.session.state().operation = None;
     }

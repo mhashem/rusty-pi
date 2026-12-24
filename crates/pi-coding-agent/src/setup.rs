@@ -181,6 +181,48 @@ impl Setup {
     }
 }
 
+/// Switches to the next model, or the one before. Returns `None` when there is only one.
+pub fn cycle_model(session: &AgentSession, cycle: &[ModelSelection], forward: bool) -> Option<Model> {
+    let usable = |model: &Model| session.registry().has_key(&model.provider);
+    let mut choices: Vec<ModelSelection> =
+        cycle.iter().filter(|selection| usable(&selection.model)).cloned().collect();
+    if cycle.is_empty() {
+        let available = session.registry().available();
+        choices = available
+            .into_iter()
+            .map(|model| ModelSelection { model: model.clone(), thinking: None })
+            .collect();
+    }
+    let current = session.model().reference();
+    let position = choices.iter().position(|selection| selection.model.reference() == current);
+    let count = choices.len();
+    let next = match position {
+        Some(_) if count < 2 => return None,
+        Some(index) if forward => (index + 1) % count,
+        Some(index) => (index + count - 1) % count,
+        None if count == 0 => return None,
+        None => 0,
+    };
+    let next = choices.swap_remove(next);
+    session.set_model(next.model.clone());
+    if let Some(level) = next.thinking {
+        session.set_thinking(level);
+    }
+    Some(next.model)
+}
+
+/// Switches to the next thinking level the model has.
+pub fn cycle_thinking(session: &AgentSession) -> Option<ThinkingLevel> {
+    let levels = session.model().thinking_levels();
+    let index = levels.iter().position(|level| *level == session.thinking())?;
+    if levels.len() < 2 {
+        return None;
+    }
+    let next = levels[(index + 1) % levels.len()];
+    session.set_thinking(next);
+    Some(next)
+}
+
 fn start_model(
     args: &Args,
     registry: &Registry,
