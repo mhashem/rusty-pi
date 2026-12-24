@@ -39,14 +39,31 @@ pub struct Setup {
     pub warnings: Vec<String>,
 }
 
+/// What the user said about a project nobody had decided on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Answer {
+    pub trusted: bool,
+    pub remember: bool,
+}
+
 impl Environment {
     /// `ask` decides about a project nobody has decided on yet.
-    pub fn new(args: &Args, ask: impl FnOnce(&Path) -> Trust) -> Result<Self> {
+    pub fn new(args: &Args, ask: impl FnOnce(&Path) -> Answer) -> Result<Self> {
         let dir = args.agent_dir.clone().map_or_else(AgentDir::from_env, AgentDir::new);
         let cwd = std::env::current_dir().context("The current folder cannot be used")?;
         let settings = Settings::load(&dir, None)?;
-        let trust = TrustStore::new(&dir).check(&cwd, args.trust, settings.default_project_trust)?;
-        let trust = if trust == Trust::Undecided { ask(&cwd) } else { trust };
+        let store = TrustStore::new(&dir);
+        let trusted = match store.check(&cwd, args.trust, settings.default_project_trust)? {
+            Trust::Trusted => true,
+            Trust::Untrusted => false,
+            Trust::Undecided => {
+                let answer = ask(&cwd);
+                if answer.remember {
+                    store.save(&cwd, answer.trusted)?;
+                }
+                answer.trusted
+            }
+        };
         let configured = args.session_dir.clone().or(settings.session_dir.as_deref().map(expand_home));
         let (project_sessions, all_sessions) = match configured {
             Some(folder) => (cwd.join(&folder), cwd.join(folder)),
@@ -60,7 +77,7 @@ impl Environment {
             project_sessions,
             all_sessions,
             save_sessions: !args.no_session,
-            trusted: trust == Trust::Trusted,
+            trusted,
             selection: ResourceSelection {
                 skills: args.skills.iter().map(|path| cwd.join(path)).collect(),
                 templates: args.templates.iter().map(|path| cwd.join(path)).collect(),
@@ -70,6 +87,13 @@ impl Environment {
             },
             cwd,
         })
+    }
+
+    /// Remembers whether this folder is trusted. The new choice counts from the next load.
+    pub fn save_trust(&mut self, trusted: bool) -> Result<()> {
+        TrustStore::new(&self.dir).save(&self.cwd, trusted)?;
+        self.trusted = trusted;
+        Ok(())
     }
 
     pub fn settings(&self) -> Result<Settings> {

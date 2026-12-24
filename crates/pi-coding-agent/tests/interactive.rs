@@ -123,3 +123,141 @@ fn a_missing_key_keeps_the_text() {
     terminal.wait_for("There is no API key for anthropic. Set ANTHROPIC_API_KEY");
     assert!(terminal.contents().contains("hello there"));
 }
+
+#[test]
+fn picks_models_with_a_filter_and_saves_the_choice() {
+    let (mut terminal, _server, temp) = start(Vec::new(), &[]);
+    terminal.send("/mod");
+    terminal.wait_for("/model");
+    terminal.send("\r\r");
+    terminal.wait_for("Type to filter");
+    terminal.send("other");
+    terminal.wait_gone("fake/test-model  ");
+    terminal.send("\x13");
+    terminal.wait_for("New sessions will use fake/other-model");
+    let settings = std::fs::read_to_string(temp.path().join("agent/settings.json")).unwrap();
+    assert!(settings.contains("\"defaultModel\": \"other-model\""), "{settings}");
+    terminal.send("/thinking high\r");
+    terminal.wait_for("fake/other-model · high");
+}
+
+#[test]
+fn goes_back_and_resumes() {
+    let steps = vec![Step::Text("answer one"), Step::Text("answer two"), Step::Text("answer three")];
+    let (mut terminal, server, temp) = start(steps, &[]);
+    terminal.send("question one\r");
+    terminal.wait_for("answer one");
+    terminal.wait_gone("Working");
+    terminal.send("question two\r");
+    terminal.wait_for("answer two");
+    terminal.wait_gone("Working");
+    terminal.send("/tree\r");
+    terminal.wait_for("agent: answer two");
+    terminal.send("\x1b[A\r");
+    terminal.wait_gone("answer two");
+    terminal.wait_for("question two");
+    terminal.send(" again\r");
+    terminal.wait_for("answer three");
+    terminal.wait_gone("Working");
+    assert!(!server.requests.lock().unwrap()[2]["messages"].to_string().contains("answer two"));
+    terminal.send("/new\r");
+    terminal.wait_gone("answer three");
+    terminal.send("/quit\r");
+    assert_eq!(terminal.wait_for_exit(), 0);
+
+    let mut terminal = Terminal::start(temp.path(), &["--resume"]);
+    terminal.wait_for("Continue a session");
+    terminal.wait_for("just now, 6 messages");
+    terminal.send("\r");
+    terminal.wait_for("answer three");
+    terminal.send("/fork\r");
+    terminal.wait_for("Copy the session up to");
+    terminal.send("\r");
+    terminal.wait_gone("answer three");
+    terminal.wait_for("question two again");
+}
+
+#[test]
+fn saves_a_key_without_showing_it() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temp.path().join("work")).unwrap();
+    let mut terminal = Terminal::start(temp.path(), &[]);
+    terminal.wait_for("anthropic/");
+    terminal.send("/login\r");
+    terminal.wait_for("Provider");
+    terminal.send("openai\r");
+    terminal.wait_for("API key for openai");
+    terminal.send("\x1b[200~sk-secret-key\n\x1b[201~");
+    terminal.wait_for("•••••••••••••");
+    assert!(!terminal.contents().contains("secret"));
+    terminal.send("\r");
+    terminal.wait_for("changed the model to openai/");
+    let saved = std::fs::read_to_string(temp.path().join("agent/auth.json")).unwrap();
+    assert!(saved.contains("sk-secret-key\""), "{saved}");
+    terminal.send("/logout\r");
+    terminal.wait_for("Delete the key for");
+    terminal.send("\r");
+    terminal.wait_for("Deleted the saved key for openai");
+}
+
+#[test]
+fn asks_before_trusting_a_project() {
+    let temp = tempfile::tempdir().unwrap();
+    configure(temp.path(), &serve(Vec::new()));
+    std::fs::create_dir_all(temp.path().join("work/.pi/prompts")).unwrap();
+    std::fs::write(temp.path().join("work/.pi/prompts/deploy.md"), "Deploy to $1").unwrap();
+    let mut terminal = Terminal::start(temp.path(), &[]);
+    terminal.wait_for("Do you trust it?");
+    terminal.send("\r");
+    terminal.wait_for("fake/test-model");
+    terminal.send("/deploy x\r");
+    terminal.wait_for("There is no command /deploy");
+    terminal.send("/trust\r");
+    terminal.wait_for("Don't trust");
+    terminal.send("\x1b[A\r");
+    terminal.wait_for("Loaded settings");
+    terminal.send("/dep");
+    terminal.wait_for("Deploy to $1");
+    drop(terminal);
+    let terminal = Terminal::start(temp.path(), &[]);
+    let screen = terminal.wait_for("fake/test-model");
+    assert!(!screen.contains("Do you trust it?"));
+}
+
+#[test]
+fn completes_files_and_uses_the_external_editor() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = serve(vec![Step::Text("read it")]);
+    configure(temp.path(), &server);
+    std::fs::write(temp.path().join("work/interesting.txt"), "").unwrap();
+    // Reads a line from the terminal, to prove that the app leaves it alone meanwhile.
+    let editor = "f() { echo EDITING; read line; echo \"$line\" >> \"$1\"; }; f";
+    let mut terminal = Terminal::start_with(temp.path(), &[], &[("EDITOR", editor)]);
+    terminal.wait_for("fake/test-model");
+    terminal.send("see @intr");
+    terminal.wait_for("→ interesting.txt");
+    terminal.send("\t");
+    terminal.wait_for("see @interesting.txt");
+    terminal.send("\x07");
+    terminal.wait_for("EDITING");
+    terminal.send("from outside\r");
+    terminal.wait_for("from outside");
+    terminal.wait_for("fake/test-model");
+    terminal.send("\r");
+    terminal.wait_for("read it");
+    let sent = server.requests.lock().unwrap()[0]["messages"].to_string();
+    assert!(sent.contains("see @interesting.txt from outside"), "{sent}");
+}
+
+#[test]
+fn compacts_on_request_and_shows_help() {
+    let (mut terminal, _server, _temp) = start(Vec::new(), &[]);
+    terminal.send("/compact\r");
+    terminal.wait_for("There is nothing to compact yet");
+    terminal.send("/name My task\r");
+    terminal.wait_for("· My task");
+    terminal.send("/session\r");
+    terminal.wait_for("not saved yet");
+    terminal.send("/help\r");
+    terminal.wait_for("/quit");
+}

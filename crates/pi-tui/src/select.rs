@@ -50,6 +50,11 @@ impl SelectList {
         self
     }
 
+    /// The value under the marker.
+    pub fn current(&self) -> Option<String> {
+        self.matches().get(self.selected).map(|item| item.value.clone())
+    }
+
     fn matches(&self) -> Vec<&SelectItem> {
         fuzzy_filter(&self.query, &self.items, |item| format!("{} {}", item.label, item.description))
     }
