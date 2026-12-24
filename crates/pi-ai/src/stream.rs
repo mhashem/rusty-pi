@@ -23,6 +23,12 @@ pub struct EventStream {
 }
 
 impl EventStream {
+    /// A response that failed before anything was sent.
+    pub fn failed(model: &Model, error: impl Into<String>) -> Self {
+        let error = ProviderError::other(error);
+        run(Arc::new(model.clone()), ThinkingLevel::Off, |writer| async move { (writer, Err(error)) })
+    }
+
     pub async fn next(&mut self) -> Option<AssistantEvent> {
         self.events.recv().await
     }
