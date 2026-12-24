@@ -12,7 +12,7 @@ A Rust port of [pi](https://github.com/earendil-works/pi), the small, hackable c
 | `pi-agent` | The loop: ask the model, run the tools it wants, repeat. |
 | `pi-tui` | Terminal widgets: a text editor, a picker, Markdown, and a renderer that only redraws what changed. |
 
-You need Rust 1.88 or newer.
+You need Rust 1.89 or newer.
 
 ```bash
 cargo test --workspace
