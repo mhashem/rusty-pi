@@ -1,0 +1,43 @@
+# Builds binaries. A tag like v0.1.0 also publishes them as a GitHub release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu on offer, so that the binaries run on older systems too.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --package pi-coding-agent --target ${{ matrix.target }}
+      - run: tar -czf rusty-pi-${{ matrix.target }}.tar.gz LICENSE README.md -C target/${{ matrix.target }}/release rusty-pi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rusty-pi-${{ matrix.target }}
+          path: rusty-pi-*.tar.gz
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum rusty-pi-*.tar.gz > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes rusty-pi-*.tar.gz SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
