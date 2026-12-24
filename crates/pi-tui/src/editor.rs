@@ -64,6 +64,8 @@ pub struct Editor {
     pastes: Vec<(String, String)>,
     completer: Option<Completer>,
     menu: Option<Menu>,
+    /// The last input asked for completions and there were none.
+    unanswered: bool,
     width: usize,
 }
 
@@ -94,6 +96,7 @@ impl Editor {
     }
 
     fn replace_all(&mut self, text: &str) {
+        self.unanswered = false;
         self.text = text.to_owned();
         self.cursor = text.len();
         self.menu = None;
@@ -130,6 +133,7 @@ impl Editor {
     }
 
     pub fn handle(&mut self, input: &Input, keymap: &Keymap) -> EditorEvent {
+        self.unanswered = false;
         let key = match input {
             Input::Paste(text) => {
                 self.paste(text);
@@ -261,11 +265,20 @@ impl Editor {
         Some(EditorEvent::Handled)
     }
 
+    /// To be called when the completer knows more than before. Opens the menu if the user is still
+    /// waiting for it, and otherwise leaves everything as it is.
+    pub fn completions_changed(&mut self) {
+        if self.unanswered {
+            self.complete(false);
+        }
+    }
+
     /// Looks up completions. When asked for explicitly, a single one is applied at once.
     fn complete(&mut self, explicit: bool) {
         let before = &self.text[..self.cursor];
         let found = self.completer.as_ref().and_then(|completer| completer(before));
         self.menu = None;
+        self.unanswered = found.as_ref().is_some_and(|found| found.items.is_empty());
         let Some(completions) = found.filter(|found| !found.items.is_empty()) else { return };
         if explicit && completions.items.len() == 1 {
             self.save_undo();
@@ -544,6 +557,30 @@ mod tests {
         editor.handle(&Input::Paste(log.clone()), &Keymap::default());
         assert_eq!(editor.text, "see [paste #1 +50 lines]");
         assert_eq!(press(&mut editor, "enter"), EditorEvent::Submitted(format!("see {log}")));
+    }
+
+    #[test]
+    fn late_completions_open_the_menu_only_while_wanted() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ready = std::sync::Arc::new(AtomicBool::new(false));
+        let editor = |keys: &str| {
+            let known = ready.clone();
+            known.store(false, Ordering::SeqCst);
+            let mut editor = Editor::default();
+            editor.set_completer(move |before| {
+                let item =
+                    Completion { insert: "@file ".into(), label: "file".into(), description: String::new() };
+                let items = if known.load(Ordering::SeqCst) { vec![item] } else { Vec::new() };
+                before.starts_with('@').then_some(Completions { start: 0, items })
+            });
+            press(&mut editor, keys);
+            ready.store(true, Ordering::SeqCst);
+            editor.completions_changed();
+            editor
+        };
+        assert!(editor("@ f").has_menu());
+        assert!(!editor("f").has_menu());
+        assert!(!editor("@ f left").has_menu(), "the cursor went elsewhere");
     }
 
     #[test]

@@ -165,7 +165,10 @@ impl App {
         commands.extend(
             resources.skills.iter().map(|skill| (format!("skill:{}", skill.name), skill.description.clone())),
         );
-        let files = FileList::new(self.session.cwd());
+        let events = self.events.clone();
+        let files = FileList::new(self.session.cwd(), move || {
+            let _ = events.send(Event::FilesListed);
+        });
         self.editor.set_completer(move |before| complete(before, &commands, &files));
     }
 
