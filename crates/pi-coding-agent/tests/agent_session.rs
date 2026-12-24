@@ -101,6 +101,8 @@ async fn retries_temporary_failures_without_showing_them_to_the_model() {
     fixture.prompt("hi").await;
     assert_eq!(fixture.transcript(), ["user hi", "assistant ok"]);
     assert_eq!(fixture.notices("auto_retry_end")[0]["success"], true);
+    let ends = fixture.notices("agent_end");
+    assert_eq!(ends.iter().map(|end| &end["willRetry"]).collect::<Vec<_>>(), [true, false]);
     assert_eq!(fixture.faux.requests()[1].messages.len(), 1);
 }
 
@@ -206,4 +208,20 @@ async fn a_missing_key_is_reported_before_anything_is_saved() {
     let error = fixture.session.prompt("hi", Vec::new()).await.unwrap_err();
     assert_eq!(error.to_string(), "There is no API key for nobody. Add one with /login.");
     assert!(fixture.session.with_session(|session| session.file().is_none()));
+}
+
+/// The file was written by the original pi 1.11.0, talking to a scripted model.
+#[test]
+fn reads_a_session_of_the_original_pi() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi-1.11.0.jsonl");
+    let session = Session::open(&file).unwrap();
+    let messages = session.conversation().messages;
+    let count = |wanted: fn(&AgentMessage) -> bool| messages.iter().filter(|message| wanted(message)).count();
+    assert_eq!(count(|message| matches!(message, AgentMessage::User(_))), 2);
+    assert_eq!(count(|message| matches!(message, AgentMessage::ToolResult(_))), 4);
+    assert_eq!(count(|message| matches!(message, AgentMessage::Assistant(_))), 6);
+    let last = messages.last().unwrap();
+    assert!(
+        matches!(last, AgentMessage::Assistant(reply) if content_text(&reply.content) == "done after 12 messages")
+    );
 }

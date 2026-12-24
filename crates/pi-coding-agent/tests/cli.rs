@@ -65,6 +65,20 @@ fn json_mode_prints_events() {
     assert!(!temp.path().join("agent/sessions").exists());
 }
 
+/// Programs written for pi rely on this.
+#[test]
+fn json_events_say_who_wrote_a_message() {
+    let temp = tempfile::tempdir().unwrap();
+    let steps = vec![Step::Tool("ls", json!({})), Step::Text("fine")];
+    configure(temp.path(), &serve(steps));
+    let output = run(temp.path(), &["--mode", "json", "--no-session"], "question");
+    let events: Vec<Value> =
+        text(&output.stdout).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let of = |kind: &'static str| events.iter().filter(move |event| event["type"] == kind);
+    assert!(of("turn_end").all(|event| event["message"]["role"] == "assistant"));
+    assert!(of("turn_end").any(|event| event["toolResults"][0]["role"] == "toolResult"));
+}
+
 #[test]
 fn problems_go_to_stderr_with_an_exit_code() {
     let temp = tempfile::tempdir().unwrap();

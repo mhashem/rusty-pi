@@ -58,6 +58,8 @@ enum Event {
     Session(SessionEvent),
     ShellOutput(usize, String),
     ShellDone(usize, Result<BashExecution>),
+    /// There may be new files to complete.
+    FilesListed,
     /// Something that ran in the background went wrong.
     Failed(String),
 }
@@ -274,6 +276,7 @@ impl App {
                 self.edit_externally(terminal, screen)?;
             }
             Event::Input(input) => self.input(&input),
+            Event::FilesListed => self.editor.completions_changed(),
             Event::Failed(text) => self.transcript.note(Level::Error, text),
             Event::Session(event) => return Ok(self.session_event(event)),
             Event::ShellOutput(index, text) => self.transcript.change(index, |block| {

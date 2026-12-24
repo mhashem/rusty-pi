@@ -21,12 +21,15 @@ pub enum AgentEvent {
     AgentStart,
     AgentEnd {
         messages: Vec<AgentMessage>,
+        /// Set by applications that retry on their own: whether another run follows.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        will_retry: Option<bool>,
     },
     /// A turn is one response plus the tools it called.
     TurnStart,
     TurnEnd {
-        message: AssistantMessage,
-        tool_results: Vec<ToolResultMessage>,
+        message: AgentMessage,
+        tool_results: Vec<AgentMessage>,
     },
     MessageStart {
         message: AgentMessage,
@@ -149,7 +152,10 @@ pub async fn run_loop(
             let response = stream_response(&run.messages, &config, emit).await;
             run.push(AgentMessage::Assistant(response.clone()));
             if response.failed() {
-                emit(AgentEvent::TurnEnd { message: response, tool_results: Vec::new() });
+                emit(AgentEvent::TurnEnd {
+                    message: AgentMessage::Assistant(response),
+                    tool_results: Vec::new(),
+                });
                 break 'follow_ups;
             }
 
@@ -158,7 +164,8 @@ pub async fn run_loop(
                 run.add(AgentMessage::ToolResult(result.clone()));
             }
             let called_tools = !results.is_empty();
-            emit(AgentEvent::TurnEnd { message: response, tool_results: results });
+            let tool_results = results.into_iter().map(AgentMessage::ToolResult).collect();
+            emit(AgentEvent::TurnEnd { message: AgentMessage::Assistant(response), tool_results });
 
             pending = config.hooks.steering().await;
             if !called_tools && pending.is_empty() {
@@ -170,7 +177,7 @@ pub async fn run_loop(
             break;
         }
     }
-    emit(AgentEvent::AgentEnd { messages: run.added.clone() });
+    emit(AgentEvent::AgentEnd { messages: run.added.clone(), will_retry: None });
     run.added
 }
 

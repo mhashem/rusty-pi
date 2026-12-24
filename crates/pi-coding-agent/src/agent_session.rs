@@ -112,6 +112,8 @@ struct State {
     wanted_thinking: ThinkingLevel,
     auto_compaction: bool,
     auto_retry: bool,
+    /// Retries of the current prompt so far.
+    retries: u32,
     /// Set while there is something to abort.
     operation: Option<CancellationToken>,
 }
@@ -167,6 +169,7 @@ impl AgentSession {
             wanted_thinking: options.thinking,
             auto_compaction: options.settings.compaction.enabled,
             auto_retry: options.settings.retry.enabled,
+            retries: 0,
             settings: options.settings,
             operation: None,
         };
@@ -215,9 +218,18 @@ impl AgentSession {
         if let AgentEvent::MessageEnd { message } = event {
             self.save(message);
         }
-        self.emit(&SessionEvent::Agent(Box::new(event.clone())));
+        let mut event = event.clone();
+        if let AgentEvent::AgentEnd { messages, will_retry } = &mut event {
+            let reply = messages.iter().rev().find_map(|message| match message {
+                AgentMessage::Assistant(reply) => Some(reply),
+                _ => None,
+            });
+            *will_retry = Some(reply.is_some_and(|reply| self.should_retry(reply)));
+        }
+        let delivered = matches!(event, AgentEvent::MessageEnd { message: AgentMessage::User(_) });
+        self.emit(&SessionEvent::Agent(Box::new(event)));
         // A queued message that was just delivered is no longer waiting.
-        if matches!(event, AgentEvent::MessageEnd { message: AgentMessage::User(_) }) {
+        if delivered {
             self.notify_queues();
         }
     }
@@ -515,10 +527,18 @@ impl AgentSession {
         }
     }
 
+    fn should_retry(&self, reply: &AssistantMessage) -> bool {
+        let state = self.state();
+        errors::is_retryable(reply)
+            && !errors::is_context_overflow(reply)
+            && state.auto_retry
+            && state.retries < state.settings.retry.max_retries
+    }
+
     /// Runs the agent, then deals with failures that can be recovered from.
     async fn work(&self, prompts: Vec<AgentMessage>, signal: &CancellationToken) {
         let retry = self.state().settings.retry;
-        let mut attempt = 0;
+        self.state().retries = 0;
         let mut recovered_overflow = false;
         let mut result = self.0.agent.prompt(prompts).await;
         loop {
@@ -531,8 +551,12 @@ impl AgentSession {
                 if !self.compact_automatically(Reason::Overflow, true, signal).await {
                     break;
                 }
-            } else if errors::is_retryable(&reply) && self.state().auto_retry && attempt < retry.max_retries {
-                attempt += 1;
+            } else if self.should_retry(&reply) {
+                let attempt = {
+                    let mut state = self.state();
+                    state.retries += 1;
+                    state.retries
+                };
                 let delay_ms = (retry.base_delay_ms << (attempt - 1).min(10)).min(60_000);
                 self.notify(Notice::AutoRetryStart {
                     attempt,
@@ -550,6 +574,7 @@ impl AgentSession {
                     () = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
                 }
             } else {
+                let attempt = self.state().retries;
                 if attempt > 0 {
                     let success = !reply.failed();
                     self.notify(Notice::AutoRetryEnd { success, attempt, final_error: reply.error_message });

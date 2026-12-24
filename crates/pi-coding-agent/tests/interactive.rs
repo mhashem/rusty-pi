@@ -229,9 +229,13 @@ fn completes_files_and_uses_the_external_editor() {
     let temp = tempfile::tempdir().unwrap();
     let server = serve(vec![Step::Text("read it")]);
     configure(temp.path(), &server);
+    // So many files that typing is faster than listing them.
+    for number in 0..5000 {
+        std::fs::write(temp.path().join(format!("work/{number}")), "").unwrap();
+    }
     std::fs::write(temp.path().join("work/interesting.txt"), "").unwrap();
     // Reads a line from the terminal, to prove that the app leaves it alone meanwhile.
-    let editor = "f() { echo EDITING; read line; echo \"$line\" >> \"$1\"; }; f";
+    let editor = "f() { echo EDITING; read line; echo \"$line\" >> \"$1\"; sleep 0.3; }; f";
     let mut terminal = Terminal::start_with(temp.path(), &[], &[("EDITOR", editor)]);
     terminal.wait_for("fake/test-model");
     terminal.send("see @intr");
@@ -241,8 +245,8 @@ fn completes_files_and_uses_the_external_editor() {
     terminal.send("\x07");
     terminal.wait_for("EDITING");
     terminal.send("from outside\r");
-    terminal.wait_for("from outside");
-    terminal.wait_for("fake/test-model");
+    // The whole line, because the terminal itself already echoes what was typed in the editor.
+    terminal.wait_for("see @interesting.txt from outside");
     terminal.send("\r");
     terminal.wait_for("read it");
     let sent = server.requests.lock().unwrap()[0]["messages"].to_string();

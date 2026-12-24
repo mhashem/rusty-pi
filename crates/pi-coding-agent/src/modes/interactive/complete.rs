@@ -19,18 +19,21 @@ const MAX_AGE: Duration = Duration::from_secs(5);
 pub struct FileList {
     cwd: PathBuf,
     state: Arc<Mutex<State>>,
+    /// Called from the thread when a listing is done.
+    listed: Arc<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Default)]
 struct State {
     files: Arc<Vec<String>>,
-    /// When the last listing was started.
-    started: Option<Instant>,
+    listing: bool,
+    /// When the last listing was done.
+    listed_at: Option<Instant>,
 }
 
 impl FileList {
-    pub fn new(cwd: &Path) -> Self {
-        let list = Self { cwd: cwd.to_owned(), state: Arc::default() };
+    pub fn new(cwd: &Path, listed: impl Fn() + Send + Sync + 'static) -> Self {
+        let list = Self { cwd: cwd.to_owned(), state: Arc::default(), listed: Arc::new(listed) };
         list.refresh();
         list
     }
@@ -38,10 +41,10 @@ impl FileList {
     /// Lists the files again if the last listing is old.
     fn refresh(&self) {
         let mut state = self.state.lock().unwrap();
-        if state.started.is_some_and(|time| time.elapsed() < MAX_AGE) {
+        if state.listing || state.listed_at.is_some_and(|time| time.elapsed() < MAX_AGE) {
             return;
         }
-        state.started = Some(Instant::now());
+        state.listing = true;
         let list = self.clone();
         std::thread::spawn(move || {
             let mut files = Vec::new();
@@ -52,7 +55,9 @@ impl FileList {
                     files.push(format!("{}{slash}", path.display()));
                 }
             }
-            list.state.lock().unwrap().files = Arc::new(files);
+            *list.state.lock().unwrap() =
+                State { files: Arc::new(files), listing: false, listed_at: Some(Instant::now()) };
+            (list.listed)();
         });
     }
 
@@ -99,7 +104,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         std::fs::create_dir(temp.path().join("src")).unwrap();
         std::fs::write(temp.path().join("src/main.rs"), "").unwrap();
-        let files = FileList::new(temp.path());
+        let files = FileList::new(temp.path(), || {});
         while files.files().is_empty() {
             std::thread::sleep(Duration::from_millis(5));
         }
